@@ -132,14 +132,45 @@ async function findModels(){
   const q = $('q').value.trim();
   const min = $('min').value || 0, max = $('max').value || 0;
   const box = $('results');
-  box.innerHTML = '<div class="empty">ищу на HuggingFace… первый поиск может занять 5–15 секунд</div>';
+  const btn = $('find');
+  if(btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'Ищу…';
+  box.innerHTML = '<div class="empty">ищу на HuggingFace… 5–20 секунд, иногда дольше</div>';
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 60000);
+  const fail = msg => {
+    box.innerHTML = '<div class="empty">' + msg +
+      '<div style="margin-top:12px"><button class="small" onclick="findModels()">Повторить</button></div></div>';
+  };
   try {
-    const r = await fetch('/api/hf/search?q=' + encodeURIComponent(q) +
-                          '&min=' + min + '&max=' + max);
-    const d = await r.json();
-    if(!d.ok){ box.innerHTML = '<div class="empty">ошибка: ' + esc(d.error || r.status) + '</div>'; return; }
+    const url = '/api/hf/search?q=' + encodeURIComponent(q) + '&min=' + min + '&max=' + max;
+    let r;
+    try {
+      r = await fetch(url, {signal: ctl.signal});
+    } catch(e){
+      // «Failed to fetch» бывает от оборванного keep-alive после перезапуска агента —
+      // один повтор почти всегда решает
+      if(!e || e.name === 'AbortError' || ctl.signal.aborted) throw e;
+      await new Promise(res => setTimeout(res, 700));
+      r = await fetch(url);
+    }
+    const raw = await r.text();
+    let d = null;
+    try { d = JSON.parse(raw); } catch(e){}
+    if(!d){ fail('сервер ответил ' + r.status + ', но не JSON: ' + esc(raw.slice(0, 160))); return; }
+    if(!d.ok){ fail('ошибка: ' + esc(d.error || r.status)); return; }
     renderResults(d);
-  } catch(e){ box.innerHTML = '<div class="empty">ошибка сети: ' + esc(e) + '</div>'; }
+  } catch(e){
+    if(e && e.name === 'AbortError'){
+      fail('сервер не ответил за 60 секунд. Проверь интернет и повтори: поиск идёт через HuggingFace.');
+    } else {
+      fail('ошибка сети: ' + esc((e && e.message) || e) +
+           '<br><span class="hint">Если агент только что перезапускался — обнови страницу (F5).</span>');
+    }
+  } finally {
+    clearTimeout(timer);
+    btn.disabled = false; btn.textContent = 'Найти модели .gguf';
+  }
 }
 
 function renderResults(d){

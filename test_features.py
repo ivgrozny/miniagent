@@ -97,6 +97,36 @@ if not existed:
     os.remove(dup)
 
 shutil.rmtree(BOX, ignore_errors=True)
+
+# ---------- исключение в обработчике не рвёт соединение ----------
+import contextlib
+import io
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), A.Handler)
+srv.daemon_threads = True
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+orig_search = A.hf_search
+A.hf_search = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("бум"))
+try:
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:%d/api/hf/search?q=x" % port, timeout=10)
+            ok("исключение обработчика → ответ, а не обрыв", False, "ответ 200 без ошибки")
+        except urllib.error.HTTPError as e:
+            body = json.loads(e.read().decode("utf-8"))
+            ok("исключение обработчика → JSON 500", e.code == 500 and "бум" in body.get("error", ""), body)
+        except Exception as e:
+            ok("исключение обработчика → ответ, а не обрыв", False, repr(e))
+finally:
+    A.hf_search = orig_search
+    srv.shutdown()
+
 print()
 if fails:
     print("ИТОГ: FAIL", len(fails), fails)

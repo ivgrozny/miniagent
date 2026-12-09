@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -1118,7 +1119,7 @@ def hf_gguf_files(repo, refresh=False):
         return hit[1]
     url = "%s/models/%s/tree/main?recursive=true" % (HF_API, quote(repo, safe="/"))
     try:
-        items = hf_json(url)
+        items = hf_json(url, timeout=12)
     except Exception:
         HF_CACHE[repo] = (now, [])
         return []
@@ -1160,7 +1161,7 @@ def hf_usable(f):
     return True
 
 
-def hf_search(q, min_mb=0, max_mb=0, limit=20, workers=6):
+def hf_search(q, min_mb=0, max_mb=0, limit=20, workers=8, budget=25):
     """Поиск GGUF-репозиториев на HuggingFace; размер фильтруется по файлам модели."""
     q = (q or "").strip()
     params = {"search": q or "gguf", "filter": "gguf", "sort": "downloads",
@@ -1181,8 +1182,23 @@ def hf_search(q, min_mb=0, max_mb=0, limit=20, workers=6):
                       "updated": str(it.get("lastModified") or "")[:10]})
     if not repos:
         return {"ok": True, "items": [], "query": q, "checked": 0}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        trees = list(pool.map(lambda r: hf_gguf_files(r["repo"]), repos))
+    # дерево каждого репозитория — отдельный запрос; ограничиваем общее время поиска,
+    # иначе на медленной сети браузер успевает отвалиться с «Failed to fetch»
+    deadline = time.time() + budget
+
+    def tree(repo):
+        if time.time() > deadline:
+            return []
+        try:
+            return hf_gguf_files(repo)
+        except Exception:
+            return []
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            trees = list(pool.map(tree, [r["repo"] for r in repos]))
+    except Exception as e:
+        return {"ok": False, "error": "поиск прервался: %s: %s" % (type(e).__name__, e)}
     out = []
     for repo, files in zip(repos, trees):
         usable = [f for f in files if hf_usable(f)]
@@ -1857,6 +1873,33 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, json.dumps({"ok": True}))
 
     def do_GET(self):
+        # любое исключение в обработчике иначе рвёт соединение, и браузер пишет
+        # «TypeError: Failed to fetch» вместо понятной ошибки
+        try:
+            self._route_get()
+        except (BrokenPipeError, ConnectionResetError):
+            raise
+        except Exception as e:
+            self._server_error(e)
+
+    def do_POST(self):
+        try:
+            self._route_post()
+        except (BrokenPipeError, ConnectionResetError):
+            raise
+        except Exception as e:
+            self._server_error(e)
+
+    def _server_error(self, e):
+        traceback.print_exc()
+        try:
+            self._send(500, json.dumps({"ok": False,
+                                        "error": "%s: %s" % (type(e).__name__, e)},
+                                       ensure_ascii=False))
+        except Exception:
+            pass
+
+    def _route_get(self):
         u = urlparse(self.path)
         if u.path in ("/", "/index.html"):
             try:
@@ -1964,7 +2007,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"ok": True}))
         self._send(404, json.dumps({"error": "not found"}))
 
-    def do_POST(self):
+    def _route_post(self):
         u = urlparse(self.path)
         if u.path == "/api/config":
             try:
