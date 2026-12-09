@@ -100,6 +100,29 @@ bash stop.sh           # остановить агента
 bash stop_all.sh       # остановить агента и модель
 ```
 
+## Обновление до новой версии
+
+```bash
+cd ~/miniagent
+curl -fsSL -o update.sh https://raw.githubusercontent.com/ivgrozny/miniagent/main/update.sh
+bash update.sh --check    # есть ли обновления
+bash update.sh            # git pull + перезапуск агента
+```
+
+- `settings.json`, `sessions/` и `sandbox/` не трогаются; новые настройки (например `system_prompt`)
+  подхватываются со значениями по умолчанию;
+- llama-server не перезапускается — модель остаётся загруженной;
+- если правил код сам, скрипт откажется обновляться: сначала `git stash`, потом `bash update.sh`.
+
+Если папка не git-копия (ставил архивом или из шаблонов скилла Hermes), скрипт подскажет вариант:
+
+```bash
+git clone https://github.com/ivgrozny/miniagent ~/miniagent-new
+cp ~/miniagent/settings.json ~/miniagent-new/
+cp -r ~/miniagent/sandbox ~/miniagent/sessions ~/miniagent-new/
+bash ~/miniagent/stop.sh && bash ~/miniagent-new/start.sh
+```
+
 ## Файлы, редактор и запуск
 
 Страница `/files` (кнопка 📁): папки, загрузка, корзина с восстановлением.

@@ -267,6 +267,17 @@ LLAMA_BIN=/c/llama/llama-b13099-bin-win-cpu-x64/llama-server.exe bash run_all.sh
 4 потока), поэтому `THREADS` лучше задать вручную.
 `--host 127.0.0.1` важен: агент и модель не должны быть видны в локальной сети.
 
+### Обновление
+
+```bash
+cd ~/miniagent
+bash update.sh --check   # есть ли новые коммиты
+bash update.sh           # git pull + перезапуск агента (модель не трогает)
+```
+
+Если ставил не через git (архив, шаблоны скилла) — клонируй рядом и перенеси
+`settings.json`, `sandbox/`, `sessions/`; подробности в README, раздел «Обновление».
+
 ### Остановка
 
 ```bash
