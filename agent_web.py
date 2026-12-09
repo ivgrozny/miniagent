@@ -1121,7 +1121,7 @@ def hf_gguf_files(repo, refresh=False):
     try:
         items = hf_json(url, timeout=12)
     except Exception:
-        HF_CACHE[repo] = (now, [])
+        # неудачу не кэшируем: иначе временный сбой/лимит HF прячет репозиторий на 10 минут
         return []
     files = []
     if isinstance(items, list):
