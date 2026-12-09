@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Файлы · mini agent</title>
+<style>
+  :root { --bg:#12141a; --card:#1b1e27; --line:#2a2f3d; --fg:#e6e8ee; --dim:#8b93a7;
+          --acc:#7dd3fc; --warn:#fbbf24; --err:#f87171; --danger:#f87171; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:15px/1.45 -apple-system,Roboto,system-ui,sans-serif; overflow-x:hidden; }
+  header { position:sticky; top:0; z-index:5; background:#12141af2; backdrop-filter:blur(6px);
+           border-bottom:1px solid var(--line); padding:8px 12px; display:flex; gap:8px; align-items:center; }
+  header b { font-size:15px; }
+  header .grow { flex:1; }
+  header a, header button { padding:9px 11px; border-radius:9px; background:#222838; color:var(--fg);
+           border:0; text-decoration:none; font-size:15px; line-height:1; font-weight:400; }
+  #crumbs { padding:10px 12px 4px; font-size:13px; color:var(--dim); display:flex; flex-wrap:wrap; gap:4px; }
+  #crumbs a { color:var(--acc); text-decoration:none; }
+  #crumbs span { color:var(--dim); }
+  #list { padding:6px 10px 90px; display:flex; flex-direction:column; gap:8px; }
+  .row { display:flex; align-items:center; gap:10px; background:var(--card); border:1px solid var(--line);
+         border-radius:11px; padding:10px 12px; }
+  .row .ico { font-size:19px; width:24px; text-align:center; }
+  .row .meta { flex:1; min-width:0; }
+  .row .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .sub { font-size:12px; color:var(--dim); margin-top:2px; }
+  .row .acts { display:flex; gap:6px; flex:0 0 auto; }
+  .row .acts a, .row .acts button { padding:8px 9px; font-size:14px; border-radius:8px; border:0;
+         background:#222838; color:var(--fg); text-decoration:none; line-height:1; }
+  .row .acts .del { background:#3a1d1d; color:#fca5a5; }
+  .empty { color:var(--dim); text-align:center; padding:30px 10px; font-size:14px; }
+  footer { position:fixed; bottom:0; left:0; right:0; background:#12141af7; border-top:1px solid var(--line);
+           padding:10px 12px calc(10px + env(safe-area-inset-bottom)); display:flex; gap:8px; }
+  footer button { flex:1; padding:12px 6px; font-size:14px; }
+  button { background:var(--acc); color:#0b1017; border:0; border-radius:10px; font-weight:600; }
+  button.ghost { background:#222838; color:var(--fg); font-weight:400; }
+  #overlay { position:fixed; inset:0; background:#0b0d12f2; display:none; z-index:10; overflow:auto; padding:12px; }
+  #overlay.on { display:block; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px;
+           max-width:760px; margin:0 auto; }
+  .panel h2 { margin:0 0 10px; font-size:16px; word-break:break-all; }
+  .panel pre { margin:0; padding:10px; background:#0d0f14; border-radius:10px; overflow:auto;
+               max-height:70vh; font-size:12.5px; color:#cfd6e4; white-space:pre-wrap;
+               word-break:break-word; overflow-wrap:anywhere; }
+  .panel .bar { display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
+  .panel .bar button, .panel .bar a { flex:1; min-width:120px; text-align:center; padding:11px 8px;
+               border-radius:9px; background:#222838; color:var(--fg); text-decoration:none; font-size:14px; }
+  .trash { font-size:13px; color:var(--dim); }
+  #toast { position:fixed; left:12px; right:12px; bottom:92px; background:#1f2a1f; color:#bbf7d0;
+           border:1px solid #2f4a2f; border-radius:10px; padding:10px 12px; display:none; font-size:13px; }
+</style></head>
+<body>
+<header>
+  <b>📁 Файлы</b>
+  <span class="grow"></span>
+  <a href="/" title="К чату">💬</a>
+  <button id="trashbtn" class="ghost" title="Корзина">🗑</button>
+</header>
+
+<div id="crumbs"></div>
+<div id="list"><div class="empty">загружаю…</div></div>
+
+<footer>
+  <button id="up"><span>📂</span> Загрузить</button>
+  <button id="mkdir" class="ghost">＋ Папка</button>
+  <button id="mkfile" class="ghost">＋ Файл</button>
+</footer>
+<input type="file" id="file" multiple hidden>
+
+<div id="overlay"></div>
+<div id="toast"></div>
+
+<script>
+let cur = '';           // текущая папка относительно песочницы
+let tree = null;
+
+const listEl = document.getElementById('list');
+const crumbsEl = document.getElementById('crumbs');
+const overlay = document.getElementById('overlay');
+const toastEl = document.getElementById('toast');
+const fileInput = document.getElementById('file');
+
+function toast(msg, bad){
+  toastEl.textContent = msg;
+  toastEl.style.display = 'block';
+  toastEl.style.background = bad ? '#2a1a1a' : '#1f2a1f';
+  toastEl.style.borderColor = bad ? '#4a2f2f' : '#2f4a2f';
+  toastEl.style.color = bad ? '#fca5a5' : '#bbf7d0';
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toastEl.style.display = 'none', 2600);
+}
+const join = (a, b) => (a ? a + '/' + b : b);
+const fmtSize = n => n < 1024 ? n + ' Б' : n < 1048576 ? (n/1024).toFixed(1) + ' КБ' : (n/1048576).toFixed(1) + ' МБ';
+const fmtDate = ts => new Date(ts * 1000).toLocaleString('ru-RU', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'});
+
+async function load(path){
+  cur = path || '';
+  const r = await fetch('/api/tree?path=' + encodeURIComponent(cur));
+  if(!r.ok){ toast('не удалось открыть папку', true); return; }
+  tree = await r.json();
+  render();
+}
+
+function render(){
+  // хлебные крошки
+  crumbsEl.innerHTML = '';
+  const root = document.createElement('a'); root.href = '#'; root.textContent = 'песочница';
+  root.onclick = e => { e.preventDefault(); load(''); };
+  crumbsEl.appendChild(root);
+  let acc = '';
+  for(const part of (cur ? cur.split('/') : [])){
+    acc = join(acc, part);
+    const sep = document.createElement('span'); sep.textContent = '/'; crumbsEl.appendChild(sep);
+    const a = document.createElement('a'); a.href = '#'; a.textContent = part;
+    const target = acc;
+    a.onclick = e => { e.preventDefault(); load(target); };
+    crumbsEl.appendChild(a);
+  }
+
+  listEl.innerHTML = '';
+  if(cur){
+    const up = document.createElement('div'); up.className = 'row';
+    up.innerHTML = '<div class="ico">↩</div><div class="meta"><div class="name">..</div><div class="sub">на уровень выше</div></div>';
+    up.onclick = () => load(cur.split('/').slice(0, -1).join('/'));
+    listEl.appendChild(up);
+  }
+
+  for(const d of (tree.dirs || [])) listEl.appendChild(rowEl(d, true));
+  for(const f of (tree.files || [])) listEl.appendChild(rowEl(f, false));
+
+  if(!(tree.dirs || []).length && !(tree.files || []).length && !cur){
+    const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'пока пусто — загрузи файл или создай папку';
+    listEl.appendChild(e);
+  }
+}
+
+function rowEl(item, isDir){
+  const row = document.createElement('div'); row.className = 'row';
+  const ico = document.createElement('div'); ico.className = 'ico';
+  ico.textContent = isDir ? '📁' : iconFor(item.name);
+  const meta = document.createElement('div'); meta.className = 'meta';
+  const name = document.createElement('div'); name.className = 'name'; name.textContent = item.name;
+  const sub = document.createElement('div'); sub.className = 'sub';
+  sub.textContent = isDir ? 'папка' : fmtSize(item.size || 0) + ' · ' + fmtDate(item.mtime || 0);
+  meta.appendChild(name); meta.appendChild(sub);
+  const acts = document.createElement('div'); acts.className = 'acts';
+
+  const open = document.createElement(isDir ? 'button' : 'a');
+  open.textContent = isDir ? '›' : '👁';
+  open.title = 'открыть';
+  if(isDir){ open.onclick = () => load(item.path); }
+  else { open.href = '/api/raw?path=' + encodeURIComponent(item.path); open.target = '_blank'; open.rel = 'noopener'; }
+
+  const del = document.createElement('button'); del.className = 'del'; del.textContent = '🗑';
+  del.title = 'в корзину';
+  del.onclick = async () => {
+    if(!confirm('Переместить в корзину?\n' + item.path)) return;
+    const r = await fetch('/api/trash?path=' + encodeURIComponent(item.path), {method:'POST'});
+    const d = await r.json().catch(() => ({}));
+    if(r.ok && d.ok){ toast('в корзине: ' + item.path); load(cur); }
+    else toast('ошибка: ' + (d.error || r.status), true);
+  };
+
+  acts.appendChild(open); acts.appendChild(del);
+  row.appendChild(ico); row.appendChild(meta); row.appendChild(acts);
+  if(!isDir){
+    row.onclick = e => { if(e.target.closest('.acts')) return; preview(item); };
+  }
+  return row;
+}
+
+function iconFor(name){
+  const n = name.toLowerCase();
+  if(/\.(png|jpe?g|gif|webp|svg)$/.test(n)) return '🖼';
+  if(/\.(md|txt|log|csv)$/.test(n)) return '📄';
+  if(/\.(html?|css|js|json|py|sh)$/.test(n)) return '🧩';
+  if(/\.(pdf)$/.test(n)) return '📕';
+  return '📄';
+}
+
+async function preview(item){
+  overlay.classList.add('on');
+  overlay.innerHTML = '<div class="panel"><h2>' + escapeHtml(item.path) + '</h2>' +
+    '<div class="bar"><a class="ghost" target="_blank" rel="noopener" href="/api/raw?path=' +
+    encodeURIComponent(item.path) + '">Открыть файл</a>' +
+    '<button class="ghost" id="pdel">В корзину</button>' +
+    '<button class="ghost" id="pclose">Закрыть</button></div><pre>загружаю…</pre></div>';
+  overlay.querySelector('#pclose').onclick = () => overlay.classList.remove('on');
+  overlay.querySelector('#pdel').onclick = async () => {
+    if(!confirm('Переместить в корзину?\n' + item.path)) return;
+    const r = await fetch('/api/trash?path=' + encodeURIComponent(item.path), {method:'POST'});
+    if(r.ok){ overlay.classList.remove('on'); toast('в корзине'); load(cur); }
+    else toast('ошибка', true);
+  };
+  const isImg = /\.(png|jpe?g|gif|webp|svg)$/i.test(item.name);
+  if(isImg){
+    overlay.querySelector('pre').outerHTML =
+      '<img style="max-width:100%;border-radius:10px" src="/api/raw?path=' + encodeURIComponent(item.path) + '">';
+    return;
+  }
+  try {
+    const r = await fetch('/api/text?path=' + encodeURIComponent(item.path));
+    const d = await r.json();
+    overlay.querySelector('pre').textContent = d.ok ? (d.text || '(пусто)') : ('ОШИБКА: ' + d.error);
+  } catch(e){ overlay.querySelector('pre').textContent = 'ОШИБКА: ' + e; }
+}
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+/* создание */
+document.getElementById('mkdir').onclick = async () => {
+  const name = prompt('Имя новой папки');
+  if(!name) return;
+  const r = await fetch('/api/mkdir?path=' + encodeURIComponent(join(cur, name)), {method:'POST'});
+  const d = await r.json().catch(() => ({}));
+  r.ok && d.ok ? (toast('папка создана'), load(cur)) : toast('ошибка: ' + (d.error || r.status), true);
+};
+
+document.getElementById('mkfile').onclick = async () => {
+  const name = prompt('Имя нового файла (например note.txt)');
+  if(!name) return;
+  const r = await fetch('/api/newfile?path=' + encodeURIComponent(join(cur, name)), {method:'POST'});
+  const d = await r.json().catch(() => ({}));
+  r.ok && d.ok ? (toast('файл создан'), load(cur)) : toast('ошибка: ' + (d.error || r.status), true);
+};
+
+/* загрузка */
+document.getElementById('up').onclick = () => fileInput.click();
+fileInput.addEventListener('change', async () => {
+  const files = Array.from(fileInput.files || []);
+  fileInput.value = '';
+  for(const f of files){
+    const r = await fetch('/api/upload?name=' + encodeURIComponent(f.name) + '&dir=' + encodeURIComponent(cur),
+                          {method:'POST', body: f});
+    const d = await r.json().catch(() => ({}));
+    if(r.ok && d.ok) toast('загружено: ' + d.name);
+    else toast('ошибка загрузки ' + f.name + ': ' + (d.error || r.status), true);
+  }
+  load(cur);
+});
+
+/* корзина */
+document.getElementById('trashbtn').onclick = async () => {
+  overlay.classList.add('on');
+  overlay.innerHTML = '<div class="panel"><h2>Корзина</h2><div class="bar">' +
+    '<button class="ghost" id="tclose">Закрыть</button></div><div id="tlist" class="trash">загружаю…</div></div>';
+  overlay.querySelector('#tclose').onclick = () => overlay.classList.remove('on');
+  const box = overlay.querySelector('#tlist');
+  const r = await fetch('/api/trash');
+  const d = await r.json();
+  box.innerHTML = '';
+  if(!d.items || !d.items.length){ box.textContent = 'корзина пуста'; return; }
+  for(const it of d.items){
+    const row = document.createElement('div'); row.className = 'row'; row.style.marginTop = '8px';
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = it.name;
+    const sb = document.createElement('div'); sb.className = 'sub';
+    sb.textContent = (it.is_dir ? 'папка · ' : '') + fmtDate(it.ts);
+    meta.appendChild(nm); meta.appendChild(sb);
+    const acts = document.createElement('div'); acts.className = 'acts';
+    const back = document.createElement('button'); back.textContent = '↩'; back.title = 'восстановить';
+    back.onclick = async () => {
+      const rr = await fetch('/api/restore?id=' + encodeURIComponent(it.id), {method:'POST'});
+      const dd = await rr.json().catch(() => ({}));
+      rr.ok && dd.ok ? (toast('восстановлено в ' + dd.path), document.getElementById('trashbtn').click()) : toast('ошибка', true);
+    };
+    acts.appendChild(back);
+    row.appendChild(meta); row.appendChild(acts);
+    box.appendChild(row);
+  }
+};
+
+load('');
+</script>
+</body></html>

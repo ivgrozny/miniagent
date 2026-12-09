@@ -1,0 +1,11 @@
+# рабочие данные и кеши — не для репозитория
+__pycache__/
+*.pyc
+*.bak-*
+settings.json
+sessions/
+logs/
+sandbox/
+.trash/
+.run/
+.env

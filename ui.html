@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>mini agent</title>
+<style>
+  :root { --bg:#12141a; --card:#1b1e27; --line:#2a2f3d; --fg:#e6e8ee; --dim:#8b93a7;
+          --acc:#7dd3fc; --warn:#fbbf24; --err:#f87171; --ok:#4ade80; --danger:#f87171; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:15px/1.5 -apple-system,Roboto,system-ui,sans-serif; overflow-x:hidden; }
+  header { position:sticky; top:0; z-index:5; background:#12141aee; backdrop-filter:blur(6px);
+           border-bottom:1px solid var(--line); padding:8px 12px; display:flex; gap:8px; align-items:center;
+           font-size:13px; color:var(--dim); overflow:hidden; }
+  #model { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; max-width:34vw; }
+  header b { color:var(--fg); font-weight:600; }
+  header .grow { flex:1; }
+  header button { padding:8px 10px; font-size:13px; border-radius:9px; background:#222838; color:var(--fg); }
+  header a { padding:8px 10px; border-radius:9px; background:#222838; color:var(--fg);
+             text-decoration:none; font-size:16px; line-height:1; }
+  #ctx { display:flex; align-items:center; gap:8px; padding:0; overflow:hidden; }
+  #ctxbar { flex:1 1 auto; min-width:40px; height:7px; background:#222838; border-radius:4px; overflow:hidden; }
+  #ctxfill { height:100%; width:0; background:var(--ok); transition:width .35s; }
+  #ctxfill.warn { background:var(--warn); }
+  #ctxfill.crit { background:var(--err); }
+  #ctxtxt { font-size:11px; color:var(--dim); white-space:nowrap; font-variant-numeric:tabular-nums;
+            min-width:0; overflow:hidden; text-overflow:ellipsis; flex:0 1 auto; }
+  .pill { padding:4px 9px; border-radius:999px; background:#1d2530; color:var(--dim);
+          font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .pill.warn { background:#3a2f14; color:var(--warn); }
+  .pill.crit { background:#3a1d1d; color:var(--err); }
+  .pill.over { background:#5a1a1a; color:#fff; }
+  #feed { padding:12px 12px 175px; display:flex; flex-direction:column; gap:10px;
+          overflow-x:hidden; }
+  #feed > * { min-width:0; max-width:100%; }
+  .msg { padding:10px 12px; border-radius:12px; max-width:100%; white-space:pre-wrap;
+         overflow-wrap:anywhere; word-break:break-word; }
+  .me { background:#243044; align-self:flex-end; max-width:85%; }
+  .bot { background:var(--card); border:1px solid var(--line); }
+  .tool { background:#161922; border:1px solid var(--line); border-left:3px solid var(--acc);
+          border-radius:10px; padding:8px 10px; font-size:13px; min-width:0; }
+  .tool .t { color:var(--acc); font-family:ui-monospace,Menlo,monospace; overflow-wrap:anywhere; }
+  .tool pre { margin:6px 0 0; padding:8px; background:#0d0f14; border-radius:8px; overflow:auto;
+              max-height:220px; font-size:12px; color:var(--dim); white-space:pre-wrap;
+              overflow-wrap:anywhere; word-break:break-word; }
+  .note { color:var(--warn); font-size:13px; }
+  .err { color:var(--err); font-size:13px; }
+  .confirm { background:#241f14; border:1px solid #4a3a12; border-radius:10px; padding:10px; font-size:13px; }
+  .confirm code { display:block; margin:6px 0; color:var(--warn); font-family:ui-monospace,Menlo,monospace;
+                  word-break:break-all; }
+  .confirm button { margin-right:8px; margin-top:4px; }
+  .msg.bot .txt { white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; }
+  .acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; padding-top:8px;
+          border-top:1px solid var(--line); }
+  .acts button { padding:6px 9px; font-size:13px; border-radius:8px; background:#222838;
+                 color:var(--fg); font-weight:400; }
+  .acts button:active { background:#2d3548; }
+  #savebox { position:fixed; inset:0; background:#0b0d12dd; z-index:20; display:none;
+             padding:14px; overflow:auto; }
+  #savebox.on { display:block; }
+  #sb_preview { max-height:120px; overflow:auto; background:#0d0f14; border:1px solid var(--line);
+                border-radius:8px; padding:8px; font-size:12px; color:var(--dim);
+                white-space:pre-wrap; overflow-wrap:anywhere; }
+  footer { position:fixed; bottom:0; left:0; right:0; background:#12141af7; border-top:1px solid var(--line);
+           padding:10px 12px calc(10px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:8px; }
+  .inrow { display:flex; gap:8px; }
+  textarea { flex:1; resize:none; height:46px; max-height:120px; background:var(--card); color:var(--fg);
+             border:1px solid var(--line); border-radius:10px; padding:12px; font:inherit; }
+  button { background:var(--acc); color:#0b1017; border:0; border-radius:10px; padding:12px 16px;
+           font:600 15px/1 inherit; }
+  button.ghost { background:#222838; color:var(--fg); font-weight:400; }
+  button.stop { background:var(--danger); color:#1b0b0b; }
+  #attach { flex:0 0 auto; padding:12px 10px; font-size:17px; }
+  button:disabled { opacity:.45; }
+  .blink::after { content:"▍"; animation:bl 1s steps(1) infinite; color:var(--acc); }
+  @keyframes bl { 50% { opacity:0 } }
+  #overlay { position:fixed; inset:0; background:#0b0d12ee; display:none; z-index:10;
+             overflow:auto; padding:14px; }
+  #overlay.on { display:block; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px;
+           max-width:640px; margin:0 auto; }
+  .panel h2 { margin:0 0 14px; font-size:17px; }
+  .field { margin-bottom:14px; }
+  .field label { display:block; font-size:13px; color:var(--dim); margin-bottom:5px; }
+  .field input[type=text], .field input[type=number], .field select {
+      width:100%; background:#0f1218; color:var(--fg); border:1px solid var(--line);
+      border-radius:9px; padding:10px; font:14px inherit; }
+  .field .hint { font-size:12px; color:var(--dim); margin-top:4px; }
+  .row { display:flex; gap:10px; }
+  .row .field { flex:1; }
+  .check { display:flex; align-items:center; gap:10px; margin-bottom:12px; font-size:14px; }
+  .check input { width:20px; height:20px; }
+  .panel .actions { display:flex; gap:10px; margin-top:18px; }
+  .panel .actions button { flex:1; }
+  #status { font-size:12px; color:var(--dim); }
+</style></head>
+<body>
+<header>
+  <b>mini agent</b>
+  <span id="model">…</span>
+  <span class="grow"></span>
+  <span id="state"></span>
+  <button id="newchat" title="Новая сессия">＋</button>
+  <button id="sessbtn" title="История сессий">🕘</button>
+  <a id="fileslink" href="/files" title="Файлы и папки">📁</a>
+  <button id="gear" title="Настройки">⚙</button>
+</header>
+
+<div id="feed"></div>
+
+<footer>
+  <div class="inrow">
+    <button id="attach" class="ghost" title="Загрузить файл в песочницу">📎</button>
+    <input type="file" id="file" multiple hidden>
+    <textarea id="q" placeholder="Что сделать? (Enter — отправить)"></textarea>
+    <button id="send">→</button>
+  </div>
+  <div id="ctx">
+    <span id="ctxpct" class="pill" title="заполнение контекста">—</span>
+    <div id="ctxbar"><div id="ctxfill"></div></div>
+    <span id="ctxtxt">—</span>
+  </div>
+</footer>
+
+<div id="overlay">
+  <div class="panel">
+    <h2>Настройки агента</h2>
+
+    <div class="field">
+      <label>Модель</label>
+      <select id="s_model"></select>
+      <div class="hint">Список — из запущенного llama.cpp (/v1/models). Модель должна быть загружена на сервере.</div>
+    </div>
+
+    <div class="field">
+      <label>Файлы моделей в ~/models</label>
+      <select id="s_local"></select>
+      <div class="hint">«Переключить» перезапускает llama-server с выбранным .gguf: 10–60 секунд, чат на это время недоступен.</div>
+    </div>
+
+    <div class="actions" style="margin:0 0 14px">
+      <button id="s_switch" class="ghost">Переключить модель</button>
+    </div>
+
+    <div class="field">
+      <label>Адрес сервера (OpenAI-совместимый)</label>
+      <input type="text" id="s_base" placeholder="http://127.0.0.1:8080/v1">
+    </div>
+
+    <div class="field">
+      <label>Помнить сообщений диалога</label>
+      <input type="number" id="s_dialog" min="0" max="20" step="1">
+      <div class="hint">0 — каждый запрос независим; 6 — агент помнит последние реплики («напиши рецепт» → «запиши в файл»)</div>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label>Помнить шагов</label>
+        <input type="number" id="s_hist_turns" min="0" max="20" step="1">
+        <div class="hint">Сколько результатов инструментов держать в контексте</div>
+      </div>
+      <div class="field">
+        <label>Контекст, токенов</label>
+        <input type="number" id="s_ctx" min="1000" max="32000" step="512">
+        <div class="hint">Бюджет промпта; старое вытесняется</div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label>Максимум шагов</label>
+        <input type="number" id="s_steps" min="1" max="8" step="1">
+      </div>
+      <div class="field">
+        <label>Температура</label>
+        <input type="number" id="s_temp" min="0" max="1" step="0.1">
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label>Таймаут команд, сек</label>
+        <input type="number" id="s_timeout" min="5" max="120" step="5">
+      </div>
+      <div class="field">
+        <label>Вывод инструмента, символов</label>
+        <input type="number" id="s_out" min="300" max="20000" step="100">
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Максимум токенов на ответ</label>
+      <input type="number" id="s_answer" min="150" max="2000" step="50">
+      <div class="hint">700 ≈ несколько минут на телефоне (3 ток/с). Меньше — быстрее, но ответ короче</div>
+    </div>
+
+    <div class="field">
+      <label>Окно контекста модели, токенов</label>
+      <input type="number" id="s_window" min="0" max="200000" step="1024">
+      <div class="hint">0 — определить автоматически (/props, затем /v1/models). Задай вручную, если сервер не сообщает окно</div>
+    </div>
+
+    <div class="check">
+      <input type="checkbox" id="s_debug">
+      <label for="s_debug" style="margin:0">Логировать каждый шаг (jsonl) для отладки</label>
+    </div>
+
+    <div class="check">
+      <input type="checkbox" id="s_confirm">
+      <label for="s_confirm" style="margin:0">Подтверждать любую команду, даже из белого списка</label>
+    </div>
+
+    <div class="check">
+      <input type="checkbox" id="s_auto">
+      <label for="s_auto" style="margin:0">Быстрые файловые команды без кнопок (создай файл, прочитай, выполни)</label>
+    </div>
+
+    <div class="check">
+      <input type="checkbox" id="s_think">
+      <label for="s_think" style="margin:0">Отключать «размышления» модели (нужно для Qwen3.5, ускоряет ответ)</label>
+    </div>
+
+    <div class="check">
+      <input type="checkbox" id="s_short">
+      <label for="s_short" style="margin:0">Короткий системный промпт (включается автоматически для моделей меньше 400 МБ)</label>
+    </div>
+
+    <div id="status"></div>
+
+    <div class="actions">
+      <button id="s_save">Сохранить</button>
+      <button id="s_close" class="ghost">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<div id="savebox">
+  <div class="panel">
+    <h2>Сохранить в песочницу</h2>
+    <div class="field">
+      <label>Что сохранить</label>
+      <select id="sb_what"></select>
+    </div>
+    <div class="field">
+      <label>Имя файла</label>
+      <input type="text" id="sb_name">
+      <div class="hint">Файл создастся в песочнице агента (кнопка 📁 в шапке). Можно указать подпапку: папка/файл.txt</div>
+    </div>
+    <div class="check">
+      <input type="checkbox" id="sb_append">
+      <label for="sb_append" style="margin:0">Дописать в конец, если файл уже есть</label>
+    </div>
+    <div id="sb_preview"></div>
+    <div id="sb_status" style="font-size:12px;color:var(--dim);margin-top:8px"></div>
+    <div class="actions">
+      <button id="sb_ok">Сохранить</button>
+      <button id="sb_cancel" class="ghost">Отмена</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const HKEY = 'miniagent.history.v1';
+const feed = document.getElementById('feed');
+const q = document.getElementById('q');
+const sendBtn = document.getElementById('send');
+const stateEl = document.getElementById('state');
+const overlay = document.getElementById('overlay');
+const statusEl = document.getElementById('status');
+const modelEl = document.getElementById('model');
+let es = null, running = false, stopping = false;
+let history = [];
+
+/* ---------- индикатор контекста ---------- */
+const ctxFill = document.getElementById('ctxfill');
+const ctxTxt = document.getElementById('ctxtxt');
+
+function kfmt(n){
+  n = Number(n) || 0;
+  return n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'K' : String(n);
+}
+
+function setUsage(d){
+  const win = Number(d.window) || 0;
+  const used = Number(d.used) || 0;
+  const limit = Number(d.limit) || win || 0;
+  const pctLimit = (d.pct_limit != null) ? Number(d.pct_limit) : (limit ? 100 * used / limit : 0);
+  const pctWin = Number(d.pct) || 0;
+  const risk = d.risk || (pctLimit >= 85 ? 'crit' : (pctLimit >= 60 ? 'warn' : 'ok'));
+
+  ctxFill.style.width = Math.min(100, pctLimit).toFixed(1) + '%';
+  ctxFill.className = risk === 'ok' ? '' : (risk === 'over' ? 'crit' : risk);
+
+  const badge = document.getElementById('ctxpct');
+  badge.textContent = limit ? pctLimit.toFixed(0) + '%' : '—';
+  badge.className = 'pill' + (risk === 'ok' ? '' : ' ' + (risk === 'over' ? 'over' : risk));
+
+  const parts = [];
+  if(limit) parts.push(kfmt(used) + ' / ' + kfmt(limit) + ' ток');
+  if(win && win !== limit) parts.push('окно ' + kfmt(win));
+  if(risk === 'crit') parts.push('мало места');
+  if(risk === 'over') parts.push('ПЕРЕПОЛНЕНИЕ');
+  ctxTxt.textContent = parts.join(' · ') || 'контекст: ?';
+
+  badge.title = ctxTxt.title =
+    'следующий промпт ~' + used + ' ток.\n' +
+    'предел ' + limit + ' ток. (окно ' + win + ' / бюджет ' + (d.budget || 0) + ')\n' +
+    'заполнено ' + pctLimit.toFixed(1) + '%\n' +
+    'сообщений в сессии ' + (d.messages || 0) +
+    (d.used_last ? '\nпоследний запрос: ' + d.used_last + ' ток.' : '');
+}
+
+/* ---------- история ---------- */
+function loadHistory(){
+  try { history = JSON.parse(localStorage.getItem(HKEY) || '[]'); } catch(e){ history = []; }
+  feed.innerHTML = '';
+  for(const h of history) renderEntry(h);
+}
+function saveHistory(){ try { localStorage.setItem(HKEY, JSON.stringify(history.slice(-300))); } catch(e){} }
+function scroll(){ window.scrollTo({top:document.body.scrollHeight}); }
+
+function renderEntry(h){
+  if(h.k === 'me'){ addEl('msg me', h.t); }
+  else if(h.k === 'bot'){
+    const el = addEl('msg bot');
+    const tx = document.createElement('div'); tx.className = 'txt'; tx.textContent = h.t;
+    el.appendChild(tx);
+    attachActions(el, h);
+  }
+  else if(h.k === 'step'){ const b = addEl('tool'); const t = document.createElement('div');
+    t.className='t'; t.textContent = h.t; b.appendChild(t);
+    if(h.out){ const pre = document.createElement('pre'); pre.textContent = h.out; b.appendChild(pre); } }
+  else if(h.k === 'note'){ addEl('note', h.t); }
+  else if(h.k === 'err'){ addEl('err', h.t); }
+}
+function addEl(cls, txt){
+  const d = document.createElement('div'); d.className = cls;
+  if(txt != null) d.textContent = txt;
+  feed.appendChild(d); scroll(); return d;
+}
+function push(h){ history.push(h); renderEntry(h); saveHistory(); }
+/* в историю без перерисовки — когда элемент уже на экране (иначе дубль) */
+function pushQuiet(h){ history.push(h); saveHistory(); }
+function redraw(){ feed.innerHTML = ''; for(const h of history) renderEntry(h); scroll(); }
+
+/* ---------- блоки кода и действия под ответом ---------- */
+const EXT = {html:'index.html', htm:'index.html', xml:'document.xml', python:'script.py', py:'script.py',
+  python3:'script.py', bash:'script.sh', sh:'script.sh', shell:'script.sh', zsh:'script.sh',
+  javascript:'script.js', js:'script.js', typescript:'script.ts', json:'data.json', yaml:'config.yaml',
+  yml:'config.yaml', css:'style.css', sql:'query.sql', markdown:'заметка.md', md:'заметка.md',
+  text:'ответ.txt', txt:'ответ.txt'};
+const EXEC_LANGS = new Set(['bash','sh','shell','zsh','console','python','py','python3']);
+
+function parseBlocks(text){
+  const out = [], re = /```([\w+.-]*)[ \t]*\n([\s\S]*?)(?:\n```|$)/g; let m;
+  while((m = re.exec(text || ''))){
+    const code = (m[2] || '').replace(/\s+$/, '');
+    if(code.trim()) out.push({lang:(m[1]||'').toLowerCase(), code});
+  }
+  return out;
+}
+function isHtmlBlock(b){ return /^(html|htm)$/.test(b.lang) || /^\s*<(!doctype|html|head|body)/i.test(b.code); }
+function suggestName(blocks, text){
+  for(const b of blocks){
+    if(isHtmlBlock(b)) return 'index.html';
+    if(EXT[b.lang]) return EXT[b.lang];
+  }
+  if(/^\s*<(!doctype|html)/i.test(text || '')) return 'index.html';
+  return 'ответ.txt';
+}
+function openHtml(code){
+  const w = window.open('', '_blank');
+  if(!w){ alert('браузер заблокировал новую вкладку — разреши всплывающие окна'); return; }
+  w.document.open(); w.document.write(code); w.document.close();
+}
+function copyText(t){
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(t).then(
+      () => push({k:'note', t:'скопировано в буфер'}),
+      () => push({k:'err', t:'не удалось скопировать — выдели текст вручную'}));
+  } else {
+    const ta = document.createElement('textarea'); ta.value = t;
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); push({k:'note', t:'скопировано в буфер'}); }
+    catch(e){ push({k:'err', t:'не удалось скопировать'}); }
+    ta.remove();
+  }
+}
+async function runBlock(block){
+  const code = block.code;
+  if(!confirm('Выполнить в песочнице?\n\n' + code.slice(0, 800))) return;
+  let r = await fetch('/api/exec', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({cmd: code, lang: block.lang})});
+  let d = await r.json().catch(() => ({}));
+  if(r.status === 403 && d.need_confirm){
+    if(!confirm('Команда не в белом списке. Всё равно выполнить?')) return;
+    r = await fetch('/api/exec?force=1', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({cmd: code, lang: block.lang})});
+    d = await r.json().catch(() => ({}));
+  }
+  push({k:'step', t:'▶ ' + code.split('\n')[0].slice(0, 120),
+        out: d.output || d.error || 'нет вывода'});
+}
+function attachActions(el, entry){
+  if(!entry || !entry.t) return;
+  const blocks = parseBlocks(entry.t);
+  const act = document.createElement('div'); act.className = 'acts';
+  const mk = (label, title, fn) => {
+    const b = document.createElement('button'); b.textContent = label; b.title = title;
+    b.onclick = fn; act.appendChild(b);
+  };
+  mk('💾', 'сохранить в файл', () => openSave(blocks, entry.t));
+  const execBlock = blocks.find(b => EXEC_LANGS.has(b.lang));
+  if(execBlock) mk('▶', 'выполнить команду из ответа', () => runBlock(execBlock));
+  const htmlBlock = blocks.find(b => isHtmlBlock(b)) ||
+                    (/^\s*<(!doctype|html)/i.test(entry.t) ? {code: entry.t} : null);
+  if(htmlBlock) mk('🌐', 'открыть страницу', () => openHtml(htmlBlock.code));
+  mk('↻', 'продолжить ответ', () => { if(!running) start({cont:true}); });
+  mk('📋', 'копировать текст', () => copyText(entry.t));
+  el.appendChild(act);
+}
+
+/* ---------- сохранение ---------- */
+let saveCtx = null;
+function openSave(blocks, text){
+  const sel = document.getElementById('sb_what');
+  sel.innerHTML = '';
+  const opts = blocks.map((b, i) => ({
+    label: 'блок ' + (i + 1) + (b.lang ? ' (' + b.lang + ')' : ''), code: b.code}));
+  opts.push({label: blocks.length ? 'весь ответ' : 'весь текст ответа', code: text});
+  for(let i = 0; i < opts.length; i++){
+    const o = document.createElement('option'); o.value = String(i);
+    o.textContent = opts[i].label; sel.appendChild(o);
+  }
+  saveCtx = {opts};
+  document.getElementById('sb_name').value = suggestName(blocks, text);
+  document.getElementById('sb_append').checked = false;
+  document.getElementById('sb_status').textContent = '';
+  previewSave();
+  document.getElementById('savebox').classList.add('on');
+}
+function previewSave(){
+  if(!saveCtx) return;
+  const i = Number(document.getElementById('sb_what').value || 0);
+  const o = saveCtx.opts[i] || saveCtx.opts[0];
+  document.getElementById('sb_preview').textContent = (o.code || '').slice(0, 600);
+}
+async function doSave(){
+  if(!saveCtx) return;
+  const i = Number(document.getElementById('sb_what').value || 0);
+  const o = saveCtx.opts[i] || saveCtx.opts[0];
+  const name = document.getElementById('sb_name').value.trim();
+  const append = document.getElementById('sb_append').checked;
+  const st = document.getElementById('sb_status');
+  if(!name){ st.textContent = 'укажи имя файла'; return; }
+  st.textContent = 'сохраняю…';
+  try {
+    const r = await fetch('/api/save', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({path: name, content: o.code, mode: append ? 'append' : 'write'})});
+    const d = await r.json();
+    if(d.ok){
+      document.getElementById('savebox').classList.remove('on');
+      push({k:'note', t: (d.appended ? 'дописано: ' : 'сохранено: ') + d.path + ' (' + d.size + ' Б)'});
+    } else st.textContent = d.error || 'ошибка';
+  } catch(e){ st.textContent = 'ошибка сети'; }
+}
+
+/* ---------- отправка / стоп ---------- */
+function setRunning(b){
+  running = b; stopping = false;
+  sendBtn.textContent = b ? '■' : '→';
+  sendBtn.classList.toggle('stop', b);
+  stateEl.textContent = b ? '· работает' : '';
+}
+sendBtn.addEventListener('click', () => {
+  if(running){ stopRun(); return; }
+  start();
+});
+q.addEventListener('keydown', e => { if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); if(!running) start(); } });
+
+async function stopRun(){
+  if(!es) return;
+  stopping = true;
+  sendBtn.textContent = '…'; sendBtn.disabled = true;
+  stateEl.textContent = '· останавливаю';
+  try { await fetch('/api/stop'); } catch(e){}
+}
+
+function start(opts){
+  opts = opts || {};
+  const cont = !!opts.cont;
+  const text = cont ? '' : q.value.trim();
+  if((!cont && !text) || running) return;
+  if(!cont){ q.value = ''; push({k:'me', t:text}); }
+  setRunning(true);
+  let prevBot = null;
+  if(cont){
+    for(let i = history.length - 1; i >= 0; i--){
+      if(history[i].k === 'bot' && history[i].t){ prevBot = history[i]; break; }
+    }
+  }
+  es = new EventSource(cont ? '/api/stream?cont=1'
+                            : '/api/stream?q=' + encodeURIComponent(text));
+  let bubble = null, bubbleTxtEl = null, bubbleText = '', lastTool = null;
+
+  const finishBubble = () => {
+    if(!bubble) return;
+    bubble.classList.remove('blink');
+    if(cont && prevBot && bubbleText.trim()){
+      prevBot.t = prevBot.t + '\n' + bubbleText;
+      saveHistory(); bubble.remove(); redraw();
+    } else if(bubbleText.trim()){
+      const entry = {k:'bot', t:bubbleText};
+      history.push(entry); saveHistory();
+      const txt = bubble.querySelector('.txt');
+      if(txt) txt.textContent = bubbleText;
+      attachActions(bubble, entry);
+    } else {
+      bubble.remove();
+    }
+    bubble = null;
+  };
+
+  es.onmessage = ev => {
+    let d; try { d = JSON.parse(ev.data); } catch(e){ return; }
+    if(d.type === 'start'){
+      if(d.model) modelEl.textContent = d.model;
+    } else if(d.type === 'usage'){
+      setUsage(d);
+    } else if(d.type === 'step'){
+      const args = [d.path ? 'path=' + d.path : '', d.cmd ? 'cmd=' + d.cmd : ''].filter(Boolean).join(' ');
+      const line = 'шаг ' + d.n + ': ' + d.tool + (args ? '  ' + args : '') + (d.src === 'rule' ? '  [правило]' : '');
+      const box = addEl('tool'); const t = document.createElement('div'); t.className='t'; t.textContent = line;
+      box.appendChild(t);
+      lastTool = {k:'step', t:line, out:''}; history.push(lastTool); saveHistory();
+    } else if(d.type === 'answer_start'){
+      bubbleText = ''; bubble = addEl('msg bot' + (d.label ? ' blink' : ''));
+      bubbleTxtEl = document.createElement('div'); bubbleTxtEl.className = 'txt';
+      bubble.appendChild(bubbleTxtEl);
+      if(d.label && !cont){ bubbleText = '⟳ ' + d.label + '\n'; bubbleTxtEl.textContent = bubbleText; }
+      else if(d.label){ bubbleTxtEl.textContent = '⟳ ' + d.label + '…'; }
+    } else if(d.type === 'delta'){
+      if(!bubble){
+        bubble = addEl('msg bot blink');
+        bubbleTxtEl = document.createElement('div'); bubbleTxtEl.className = 'txt';
+        bubble.appendChild(bubbleTxtEl); bubbleText = '';
+      }
+      bubbleText += d.text; bubbleTxtEl.textContent = bubbleText; scroll();
+    } else if(d.type === 'answer_end'){
+      finishBubble();
+    } else if(d.type === 'result'){
+      if(lastTool){ lastTool.out = d.output; }
+      const boxes = feed.querySelectorAll('.tool'); const box = boxes[boxes.length-1];
+      if(box){ const pre = document.createElement('pre'); pre.textContent = d.output; box.appendChild(pre); }
+      else { push({k:'step', t:d.tool, out:d.output}); }
+      saveHistory(); scroll();
+    } else if(d.type === 'confirm'){
+      const c = addEl('confirm');
+      c.innerHTML = 'Команда не в белом списке. Разрешить?<code></code>';
+      c.querySelector('code').textContent = d.cmd;
+      const yes = document.createElement('button'); yes.textContent = 'Разрешить';
+      const no = document.createElement('button'); no.className = 'ghost'; no.textContent = 'Отклонить';
+      yes.onclick = () => { fetch('/api/confirm?id=' + d.id + '&ok=1'); c.remove(); };
+      no.onclick  = () => { fetch('/api/confirm?id=' + d.id + '&ok=0'); c.remove(); };
+      c.appendChild(yes); c.appendChild(no); scroll();
+    } else if(d.type === 'note'){ push({k:'note', t:d.text});
+    } else if(d.type === 'error'){ push({k:'err', t:d.text});
+    } else if(d.type === 'end'){
+      finishBubble();
+      es.close(); es = null;
+      sendBtn.disabled = false;
+      if(stopping){ push({k:'note', t:'остановлено пользователем'}); }
+      setRunning(false);
+    }
+  };
+  es.onerror = () => {
+    if(es){ es.close(); es = null; }
+    sendBtn.disabled = false;
+    push({k:'err', t:'поток прерван'});
+    setRunning(false);
+  };
+}
+
+/* ---------- настройки ---------- */
+const FIELDS = {
+  s_model: 'model', s_base: 'base_url', s_dialog: 'dialog_turns', s_hist_turns: 'history_turns',
+  s_ctx: 'context_tokens', s_steps: 'max_steps', s_temp: 'temperature', s_timeout: 'cmd_timeout',
+  s_out: 'output_chars', s_answer: 'answer_tokens', s_window: 'window_tokens',
+  s_debug: 'debug_log', s_confirm: 'confirm_all', s_auto: 'auto_actions',
+  s_think: 'disable_thinking', s_short: 'short_system',
+};
+
+async function openSettings(){
+  const sel = document.getElementById('s_model');
+  statusEl.textContent = 'загружаю…';
+  overlay.classList.add('on');
+  let cfg = {};
+  try {
+    const r = await fetch('/api/config');
+    cfg = await r.json();
+  } catch(e){ statusEl.textContent = 'не удалось прочитать настройки'; return; }
+
+  sel.innerHTML = '';
+  const models = cfg.models || [];
+  if(!models.length){
+    const o = document.createElement('option'); o.value = cfg.model || ''; o.textContent = (cfg.model || '—') + ' (список недоступен)';
+    sel.appendChild(o);
+  }
+  for(const m of models){
+    const o = document.createElement('option'); o.value = m; o.textContent = m;
+    if(m === cfg.model) o.selected = true;
+    sel.appendChild(o);
+  }
+  if(cfg.model && !models.includes(cfg.model)){
+    const o = document.createElement('option'); o.value = cfg.model;
+    o.textContent = cfg.model + ' (текущая)'; o.selected = true; sel.appendChild(o);
+  }
+  for(const [id, key] of Object.entries(FIELDS)){
+    const el = document.getElementById(id);
+    if(!el) continue;
+    if(el.type === 'checkbox') el.checked = !!cfg[key];
+    else el.value = cfg[key] != null ? cfg[key] : '';
+  }
+  try {
+    const lm = await (await fetch('/api/models/local')).json();
+    const sel2 = document.getElementById('s_local');
+    sel2.innerHTML = '';
+    for(const it of (lm.items || [])){
+      const o = document.createElement('option');
+      o.value = it.name;
+      o.textContent = it.name + '  (' + Math.round(it.size / 1048576) + ' МБ)' +
+                      (it.name === lm.current ? '  · текущая' : '');
+      if(it.name === cfg.model) o.selected = true;
+      sel2.appendChild(o);
+    }
+    if(!(lm.items || []).length){
+      const o = document.createElement('option');
+      o.value = ''; o.textContent = 'в ~/models нет .gguf';
+      sel2.appendChild(o);
+    }
+  } catch(e){}
+  statusEl.textContent = cfg.ctx_note ? cfg.ctx_note : '';
+}
+
+async function saveSettings(){
+  const body = {};
+  for(const [id, key] of Object.entries(FIELDS)){
+    const el = document.getElementById(id);
+    if(!el) continue;
+    if(el.type === 'checkbox') body[key] = el.checked;
+    else if(el.type === 'number') body[key] = Number(el.value);
+    else body[key] = el.value.trim();
+  }
+  statusEl.textContent = 'сохраняю…';
+  try {
+    const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+    const d = await r.json();
+    if(d.ok){
+      modelEl.textContent = d.settings.model;
+      statusEl.textContent = 'сохранено';
+      setTimeout(() => overlay.classList.remove('on'), 400);
+    } else statusEl.textContent = 'ошибка: ' + (d.error || 'неизвестно');
+  } catch(e){ statusEl.textContent = 'ошибка сети'; }
+}
+
+document.getElementById('gear').onclick = openSettings;
+document.getElementById('s_close').onclick = () => overlay.classList.remove('on');
+document.getElementById('s_save').onclick = saveSettings;
+document.getElementById('s_switch').onclick = async () => {
+  const sel = document.getElementById('s_local');
+  const name = sel.value;
+  if(!name) return;
+  if(!confirm('Перезапустить llama-server с моделью\n' + name + '?\n\nЧат будет недоступен до минуты.')) return;
+  statusEl.textContent = 'перезапускаю модель… до 90 с';
+  try {
+    const r = await fetch('/api/model/switch', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({file: name})});
+    const d = await r.json();
+    if(d.ok){
+      modelEl.textContent = d.model;
+      statusEl.textContent = 'готово: ' + d.model;
+      setTimeout(() => overlay.classList.remove('on'), 900);
+    } else statusEl.textContent = 'ошибка: ' + (d.error || 'неизвестно');
+  } catch(e){ statusEl.textContent = 'ошибка сети'; }
+};
+document.getElementById('sb_cancel').onclick = () => document.getElementById('savebox').classList.remove('on');
+document.getElementById('sb_what').onchange = previewSave;
+document.getElementById('sb_ok').onclick = doSave;
+document.getElementById('sb_name').addEventListener('keydown', e => {
+  if(e.key === 'Enter'){ e.preventDefault(); doSave(); }
+});
+document.getElementById('newchat').onclick = () => { if(!running) newSession(); };
+
+/* ---------- сессии ---------- */
+function rebuild(items){
+  history = [];
+  feed.innerHTML = '';
+  for(const h of items) renderEntry(h);
+  saveHistory();
+  scroll();
+}
+
+async function newSession(){
+  feed.innerHTML = ''; history = []; saveHistory();
+  try { await fetch('/api/sessions/new', {method:'POST'}); } catch(e){}
+  modelEl.textContent = modelEl.textContent; // без изменений
+}
+
+async function openSession(id){
+  const r = await fetch('/api/sessions/open?id=' + encodeURIComponent(id), {method:'POST'});
+  const d = await r.json().catch(() => ({}));
+  if(!r.ok || !d.ok){ alert('не удалось открыть сессию'); return; }
+  const items = (d.messages || []).map(m => ({k: m.role === 'user' ? 'me' : 'bot', t: m.text}));
+  rebuild(items);
+  overlay.classList.remove('on');
+}
+
+async function sessionPanel(){
+  overlay.classList.add('on');
+  overlay.innerHTML = '<div class="panel"><h2>История сессий</h2>' +
+    '<div style="display:flex;gap:8px;margin-bottom:12px">' +
+    '<button id="s_new" style="flex:1">＋ Новая</button>' +
+    '<button id="s_close" class="ghost" style="flex:1">Закрыть</button></div>' +
+    '<div id="s_list" style="font-size:13px;color:var(--dim)">загружаю…</div></div>';
+  document.getElementById('s_close').onclick = () => overlay.classList.remove('on');
+  document.getElementById('s_new').onclick = async () => {
+    await newSession();
+    overlay.classList.remove('on');
+  };
+  const box = document.getElementById('s_list');
+  let d = {};
+  try { d = await (await fetch('/api/sessions')).json(); } catch(e){}
+  box.innerHTML = '';
+  const items = d.items || [];
+  if(!items.length){ box.textContent = 'сессий пока нет — задай первый вопрос'; return; }
+  for(const it of items){
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;background:#161922;' +
+      'border:1px solid var(--line);border-radius:10px;padding:9px 10px;margin-bottom:8px';
+    const meta = document.createElement('div');
+    meta.style.cssText = 'flex:1;min-width:0';
+    const nm = document.createElement('div');
+    nm.style.cssText = 'color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    nm.textContent = it.title + (it.id === d.current ? '  · текущая' : '');
+    const sb = document.createElement('div');
+    sb.style.cssText = 'font-size:11.5px;color:var(--dim);margin-top:2px';
+    sb.textContent = new Date((it.updated || 0) * 1000).toLocaleString('ru-RU',
+      {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'}) + ' · ' + it.count + ' сообщ.';
+    meta.appendChild(nm); meta.appendChild(sb);
+
+    const open = document.createElement('button');
+    open.textContent = '▶'; open.title = 'продолжить';
+    open.style.cssText = 'padding:9px 11px;border-radius:8px;background:#222838;color:var(--fg)';
+    open.onclick = () => openSession(it.id);
+
+    const clr = document.createElement('button');
+    clr.textContent = '⌫'; clr.title = 'очистить';
+    clr.style.cssText = 'padding:9px 11px;border-radius:8px;background:#222838;color:var(--fg)';
+    clr.onclick = async () => {
+      if(!confirm('Очистить сообщения этой сессии?')) return;
+      await fetch('/api/sessions/clear?id=' + encodeURIComponent(it.id), {method:'POST'});
+      if(it.id === d.current) rebuild([]);
+      sessionPanel();
+    };
+
+    const del = document.createElement('button');
+    del.textContent = '🗑'; del.title = 'удалить сессию';
+    del.style.cssText = 'padding:9px 11px;border-radius:8px;background:#3a1d1d;color:#fca5a5';
+    del.onclick = async () => {
+      if(!confirm('Удалить сессию «' + it.title + '»?')) return;
+      await fetch('/api/sessions/delete?id=' + encodeURIComponent(it.id), {method:'POST'});
+      if(it.id === d.current) rebuild([]);
+      sessionPanel();
+    };
+
+    row.appendChild(meta); row.appendChild(open); row.appendChild(clr); row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+document.getElementById('sessbtn').onclick = sessionPanel;
+
+/* ---------- загрузка файлов ---------- */
+const fileInput = document.getElementById('file');
+document.getElementById('attach').onclick = () => fileInput.click();
+fileInput.addEventListener('change', async () => {
+  const files = Array.from(fileInput.files || []);
+  fileInput.value = '';
+  for (const f of files) {
+    try {
+      const r = await fetch('/api/upload?name=' + encodeURIComponent(f.name), {method:'POST', body: f});
+      const d = await r.json();
+      if(d.ok){
+        push({k:'note', t:'файл ' + d.name + ' загружен (' + Math.max(1, Math.round(d.size / 1024)) + ' КБ)'});
+        q.value = (q.value ? q.value.replace(/\s+$/, '') + ' ' : '') + d.name;
+      } else {
+        push({k:'err', t:'ошибка загрузки: ' + (d.error || 'неизвестно')});
+      }
+    } catch(e){ push({k:'err', t:'ошибка загрузки: ' + e}); }
+  }
+});
+
+/* ---------- старт ---------- */
+(async () => {
+  try {
+    const r = await fetch('/api/session');
+    const d = await r.json();
+    if(d && d.messages && d.messages.length){
+      rebuild(d.messages.map(m => ({k: m.role === 'user' ? 'me' : 'bot', t: m.text})));
+    } else {
+      loadHistory();
+    }
+  } catch(e){ loadHistory(); }
+  try {
+    const r = await fetch('/api/config'); const c = await r.json();
+    modelEl.textContent = c.model || '—';
+  } catch(e){}
+  try {
+    const r = await fetch('/api/usage'); const u = await r.json();
+    setUsage(u);
+  } catch(e){}
+})();
+</script>
+</body></html>
