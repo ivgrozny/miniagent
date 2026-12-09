@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Модели · mini agent</title>
+<style>
+  :root { --bg:#12141a; --card:#1b1e27; --line:#2a2f3d; --fg:#e6e8ee; --dim:#8b93a7;
+          --acc:#7dd3fc; --warn:#fbbf24; --err:#f87171; --ok:#86efac; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:15px/1.45 -apple-system,Roboto,system-ui,sans-serif; overflow-x:hidden; }
+  header { position:sticky; top:0; z-index:5; background:#12141af2; backdrop-filter:blur(6px);
+           border-bottom:1px solid var(--line); padding:8px 12px; display:flex; gap:8px; align-items:center; }
+  header b { font-size:15px; }
+  header .grow { flex:1; }
+  header a { padding:9px 11px; border-radius:9px; background:#222838; color:var(--fg);
+           text-decoration:none; font-size:15px; line-height:1; }
+  main { padding:10px 12px calc(20px + env(safe-area-inset-bottom)); max-width:900px; margin:0 auto; }
+  h3 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--dim);
+       margin:18px 0 8px; font-weight:600; }
+  .search { display:flex; flex-direction:column; gap:8px; background:var(--card);
+            border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .search input[type=text] { width:100%; padding:11px 12px; border-radius:9px; border:1px solid var(--line);
+            background:#0f1117; color:var(--fg); font-size:15px; }
+  .sizes { display:flex; gap:8px; flex-wrap:wrap; }
+  .sizes label { flex:1; min-width:130px; font-size:12px; color:var(--dim); display:flex;
+            flex-direction:column; gap:4px; }
+  select { padding:10px; border-radius:9px; border:1px solid var(--line); background:#0f1117;
+           color:var(--fg); font-size:14px; }
+  button { background:var(--acc); color:#0b1017; border:0; border-radius:10px; font-weight:600;
+           padding:11px 12px; font-size:14px; }
+  button.ghost { background:#222838; color:var(--fg); font-weight:400; }
+  button.small { padding:7px 9px; font-size:13px; border-radius:8px; }
+  .hint { font-size:12px; color:var(--dim); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px;
+          padding:12px; margin-bottom:10px; }
+  .card .top { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+  .card .repo { font-weight:600; color:var(--acc); text-decoration:none; word-break:break-all; }
+  .card .meta { font-size:12px; color:var(--dim); }
+  .file { display:flex; gap:8px; align-items:center; padding:8px 0; border-top:1px solid #232838; }
+  .file:first-of-type { border-top:0; }
+  .file .nm { flex:1; min-width:0; font-size:13.5px; overflow-wrap:anywhere; }
+  .file .sz { flex:0 0 auto; font-size:12px; color:var(--dim); }
+  .dl { display:flex; gap:8px; align-items:center; margin-top:8px; }
+  .dl .info { flex:1; min-width:0; font-size:13px; }
+  .bar { height:8px; background:#0f1117; border-radius:99px; overflow:hidden; margin-top:6px; }
+  .bar i { display:block; height:100%; background:var(--acc); width:0; transition:width .4s; }
+  .st-ok { color:var(--ok); } .st-err { color:var(--err); } .st-run { color:var(--warn); }
+  .empty { color:var(--dim); font-size:14px; padding:14px 4px; }
+  #toast { position:fixed; left:12px; right:12px; bottom:16px; background:#1f2a1f; color:#bbf7d0;
+           border:1px solid #2f4a2f; border-radius:10px; padding:10px 12px; display:none; font-size:13px; }
+</style></head>
+<body>
+<header>
+  <b>🤗 Модели</b>
+  <span class="grow"></span>
+  <a href="/" title="К чату">💬</a>
+  <a href="/files" title="Файлы">📁</a>
+</header>
+
+<main>
+  <h3>Поиск на HuggingFace</h3>
+  <div class="search">
+    <input type="text" id="q" placeholder="например: qwen3, gemma 3 1b, deepseek r1, smollm">
+    <div class="sizes">
+      <label>Размер от
+        <select id="min">
+          <option value="0">любой</option>
+          <option value="300">300 МБ</option>
+          <option value="500">500 МБ</option>
+          <option value="1000">1 ГБ</option>
+          <option value="2000">2 ГБ</option>
+          <option value="3000">3 ГБ</option>
+          <option value="5000">5 ГБ</option>
+          <option value="8000">8 ГБ</option>
+        </select>
+      </label>
+      <label>Размер до
+        <select id="max">
+          <option value="0">любой</option>
+          <option value="500">500 МБ</option>
+          <option value="1000">1 ГБ</option>
+          <option value="2000">2 ГБ</option>
+          <option value="3000">3 ГБ</option>
+          <option value="5000">5 ГБ</option>
+          <option value="8000">8 ГБ</option>
+          <option value="15000">15 ГБ</option>
+        </select>
+      </label>
+    </div>
+    <button id="find">Найти модели .gguf</button>
+    <div class="hint">Ищутся только готовые GGUF-репозитории. Фильтр по размеру — размер файла модели:
+      меньше 1 ГБ — для телефона (1B-класс), 2–6 ГБ — для ПК (4B–8B).</div>
+  </div>
+
+  <div id="results"></div>
+
+  <h3>Загрузки</h3>
+  <div id="downloads"><div class="empty">активных загрузок нет</div></div>
+
+  <h3>Локальные модели <span id="mdir" class="hint"></span></h3>
+  <div id="local"><div class="empty">загружаю…</div></div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const toastEl = $('toast');
+let localCurrent = '';
+let pollTimer = null;
+
+function toast(msg, bad){
+  toastEl.textContent = msg;
+  toastEl.style.display = 'block';
+  toastEl.style.background = bad ? '#2a1a1a' : '#1f2a1f';
+  toastEl.style.borderColor = bad ? '#4a2f2f' : '#2f4a2f';
+  toastEl.style.color = bad ? '#fca5a5' : '#bbf7d0';
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toastEl.style.display = 'none', 3000);
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function fmt(n){
+  n = Number(n) || 0;
+  if(n < 1024) return n + ' Б';
+  if(n < 1048576) return (n/1024).toFixed(1) + ' КБ';
+  if(n < 1073741824) return (n/1048576).toFixed(1) + ' МБ';
+  return (n/1073741824).toFixed(2) + ' ГБ';
+}
+
+async function findModels(){
+  const q = $('q').value.trim();
+  const min = $('min').value || 0, max = $('max').value || 0;
+  const box = $('results');
+  box.innerHTML = '<div class="empty">ищу на HuggingFace… первый поиск может занять 5–15 секунд</div>';
+  try {
+    const r = await fetch('/api/hf/search?q=' + encodeURIComponent(q) +
+                          '&min=' + min + '&max=' + max);
+    const d = await r.json();
+    if(!d.ok){ box.innerHTML = '<div class="empty">ошибка: ' + esc(d.error || r.status) + '</div>'; return; }
+    renderResults(d);
+  } catch(e){ box.innerHTML = '<div class="empty">ошибка сети: ' + esc(e) + '</div>'; }
+}
+
+function renderResults(d){
+  const box = $('results');
+  const items = d.items || [];
+  if(!items.length){
+    box.innerHTML = '<div class="empty">ничего не нашлось' +
+      (d.checked ? ' (проверено ' + d.checked + ' репозиториев)' : '') +
+      '. Попробуй другое слово или шире диапазон размера.</div>';
+    return;
+  }
+  box.innerHTML = '';
+  for(const it of items){
+    const card = document.createElement('div'); card.className = 'card';
+    const top = document.createElement('div'); top.className = 'top';
+    const a = document.createElement('a');
+    a.className = 'repo'; a.href = 'https://huggingface.co/' + it.repo;
+    a.target = '_blank'; a.rel = 'noopener'; a.textContent = it.repo;
+    const meta = document.createElement('span'); meta.className = 'meta';
+    meta.textContent = '↓ ' + Number(it.downloads || 0).toLocaleString('ru-RU') +
+      ' · ♥ ' + (it.likes || 0) + (it.updated ? ' · ' + it.updated : '');
+    top.appendChild(a); top.appendChild(meta); card.appendChild(top);
+
+    for(const f of (it.files || [])){
+      const row = document.createElement('div'); row.className = 'file';
+      const nm = document.createElement('div'); nm.className = 'nm';
+      nm.textContent = f.path;
+      const sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = fmt(f.size);
+      const btn = document.createElement('button'); btn.className = 'small'; btn.textContent = 'Скачать';
+      btn.onclick = () => download(it.repo, f.path, btn);
+      row.appendChild(nm); row.appendChild(sz); row.appendChild(btn);
+      card.appendChild(row);
+    }
+    if((it.total_files || 0) > (it.files || []).length){
+      const more = document.createElement('div'); more.className = 'hint';
+      more.textContent = '… ещё файлов в репозитории: ' + it.total_files;
+      card.appendChild(more);
+    }
+    box.appendChild(card);
+  }
+  box.insertAdjacentHTML('afterbegin',
+    '<div class="hint" style="margin:2px 2px 8px">найдено: ' + items.length +
+    ' (проверено ' + (d.checked || 0) + ')</div>');
+}
+
+async function download(repo, file, btn){
+  if(btn){ btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const r = await fetch('/api/hf/download', {method:'POST', headers:{'Content-Type':'application/json'},
+                         body: JSON.stringify({repo, file})});
+    const d = await r.json();
+    if(!d.ok){ toast('не скачалось: ' + (d.error || r.status), true); return; }
+    toast('качаю ' + d.name);
+    startPolling();
+  } catch(e){ toast('ошибка сети: ' + e, true); }
+  finally { if(btn){ btn.disabled = false; btn.textContent = 'Скачать'; } }
+}
+
+function startPolling(){
+  if(pollTimer) return;
+  pollTimer = setInterval(refresh, 1500);
+  refresh();
+}
+
+async function refresh(){
+  let d;
+  try { d = await (await fetch('/api/hf/progress')).json(); } catch(e){ return; }
+  $('mdir').textContent = d.dir ? '· ' + d.dir : '';
+  localCurrent = d.current || '';
+  renderDownloads(d.items || []);
+  renderLocal(d.local || []);
+  const active = (d.items || []).some(x => x.status === 'качаю');
+  if(!active && pollTimer){ clearInterval(pollTimer); pollTimer = null; }
+}
+
+function renderDownloads(items){
+  const box = $('downloads');
+  if(!items.length){ box.innerHTML = '<div class="empty">активных загрузок нет</div>'; return; }
+  box.innerHTML = '';
+  for(const it of items){
+    const card = document.createElement('div'); card.className = 'card';
+    const info = document.createElement('div'); info.className = 'dl';
+    const txt = document.createElement('div'); txt.className = 'info';
+    const st = it.status === 'готово' ? '<span class="st-ok">готово</span>' :
+               it.status === 'ошибка' ? '<span class="st-err">ошибка: ' + esc(it.error) + '</span>' :
+               '<span class="st-run">качаю ' + it.pct + '%</span>';
+    txt.innerHTML = '<div>' + esc(it.name) + '</div>' +
+      '<div class="hint">' + esc(it.repo) + ' · ' + fmt(it.got) +
+      (it.total ? ' из ' + fmt(it.total) : '') + ' · ' + st + '</div>';
+    info.appendChild(txt);
+    if(it.status === 'качаю'){
+      const b = document.createElement('button'); b.className = 'ghost small'; b.textContent = '✕';
+      b.title = 'отменить';
+      b.onclick = async () => {
+        await fetch('/api/hf/cancel', {method:'POST', headers:{'Content-Type':'application/json'},
+                                       body: JSON.stringify({id: it.id})});
+        refresh();
+      };
+      info.appendChild(b);
+    }
+    card.appendChild(info);
+    const bar = document.createElement('div'); bar.className = 'bar';
+    const fill = document.createElement('i'); fill.style.width = (it.pct || 0) + '%';
+    bar.appendChild(fill); card.appendChild(bar);
+    box.appendChild(card);
+  }
+}
+
+function renderLocal(items){
+  const box = $('local');
+  if(!items.length){ box.innerHTML = '<div class="empty">в папке моделей нет .gguf — скачай ниже</div>'; return; }
+  box.innerHTML = '';
+  for(const it of items){
+    const card = document.createElement('div'); card.className = 'card';
+    const dl = document.createElement('div'); dl.className = 'dl';
+    const txt = document.createElement('div'); txt.className = 'info';
+    const cur = it.name === localCurrent;
+    txt.innerHTML = '<div>' + esc(it.name) + (cur ? ' <span class="st-ok">· текущая</span>' : '') + '</div>' +
+                    '<div class="hint">' + fmt(it.size) + '</div>';
+    dl.appendChild(txt);
+    if(!cur){
+      const b = document.createElement('button'); b.className = 'ghost small'; b.textContent = 'Запустить';
+      b.onclick = async () => {
+        if(!confirm('Перезапустить llama-server с моделью\n' + it.name + '?\n\nЧат будет недоступен до минуты.')) return;
+        b.disabled = true; b.textContent = '…';
+        try {
+          const r = await fetch('/api/model/switch', {method:'POST', headers:{'Content-Type':'application/json'},
+                               body: JSON.stringify({file: it.name})});
+          const d = await r.json();
+          if(d.ok){ toast('модель: ' + d.model); refresh(); }
+          else toast('ошибка: ' + (d.error || r.status), true);
+        } catch(e){ toast('ошибка сети: ' + e, true); }
+        finally { b.disabled = false; b.textContent = 'Запустить'; }
+      };
+      dl.appendChild(b);
+    }
+    card.appendChild(dl); box.appendChild(card);
+  }
+}
+
+$('find').onclick = findModels;
+$('q').addEventListener('keydown', e => { if(e.key === 'Enter') findModels(); });
+refresh();
+</script>
+</body></html>

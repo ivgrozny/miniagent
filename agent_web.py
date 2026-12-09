@@ -17,13 +17,15 @@ import threading
 import time
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, urlencode, quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(HERE, "settings.json")
 UI_PATH = os.path.join(HERE, "ui.html")
 FILES_UI_PATH = os.path.join(HERE, "files.html")
+MODELS_UI_PATH = os.path.join(HERE, "models.html")
 TRASH = os.path.join(HERE, ".trash")
 SANDBOX = os.path.realpath(os.environ.get("AGENT_SANDBOX", os.path.join(HERE, "sandbox")))
 LOGDIR = os.path.join(HERE, "logs")
@@ -48,6 +50,7 @@ DEFAULTS = {
     "disable_thinking": True,  # не тратить токены на reasoning (Qwen3.5: enable_thinking=false)
     "llama_ctx": 65536,        # контекст llama-server при переключении модели
     "short_system": False,     # короткий системный промпт (авто для моделей < 400 МБ)
+    "system_prompt": "",       # свой системный промпт; пусто = встроенный
 }
 
 ALLOWLIST = {
@@ -97,6 +100,7 @@ def save_settings(new):
     cur["temperature"] = max(0.0, min(1.5, cur["temperature"]))
     cur["cmd_timeout"] = max(3, min(300, cur["cmd_timeout"]))
     cur["output_chars"] = max(200, min(50000, cur["output_chars"]))
+    cur["system_prompt"] = (cur.get("system_prompt") or "")[:8000]
     with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
         json.dump(cur, f, ensure_ascii=False, indent=2)
     return cur
@@ -412,6 +416,9 @@ CHAT_SYSTEM_ACTIONS_SHORT = "Ты помощник в песочнице. Отв
 
 
 def chat_system(actions=False):
+    custom = (S.get("system_prompt") or "").strip()
+    if custom:
+        return custom
     if S.get("short_system"):
         return CHAT_SYSTEM_ACTIONS_SHORT if actions else CHAT_SYSTEM_SHORT
     return CHAT_SYSTEM_ACTIONS if actions else CHAT_SYSTEM
@@ -805,6 +812,72 @@ def t_write_file(path, content):
     return "записано %d символов в %s" % (len(content), rel_path(full))
 
 
+# ---------- редактор и запуск файлов из файлового менеджера ----------
+
+MAX_EDIT = 2 * 1024 * 1024
+RUN_EXTS = {".py": "python3", ".sh": "bash", ".bash": "bash", ".js": "node"}
+
+
+def save_text_file(rel, text):
+    """Сохранить текст из редактора (пустой файл разрешён, в отличие от /api/save)."""
+    if not isinstance(text, str):
+        return {"ok": False, "error": "нужен текст"}
+    if len(text.encode("utf-8")) > MAX_EDIT:
+        return {"ok": False, "error": "файл больше 2 МБ"}
+    rel = (rel or "").strip().strip('"').strip("'")
+    if not rel:
+        return {"ok": False, "error": "не указан путь"}
+    full = safe_path(rel)
+    if not full:
+        return {"ok": False, "error": "недопустимый путь"}
+    if os.path.isdir(full):
+        return {"ok": False, "error": "это папка, укажи файл"}
+    try:
+        os.makedirs(os.path.dirname(full) or SANDBOX, exist_ok=True)
+        with open(full, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "path": rel_path(full), "size": os.path.getsize(full)}
+
+
+def run_file(rel):
+    """Запустить .py/.sh/.js из песочницы: интерпретатор + таймаут + лимит вывода."""
+    full = safe_path(rel)
+    if not full or not os.path.isfile(full):
+        return {"ok": False, "error": "файла нет"}
+    ext = os.path.splitext(full)[1].lower()
+    interp = RUN_EXTS.get(ext)
+    if not interp:
+        return {"ok": False, "error": "запускать можно только: " + ", ".join(sorted(RUN_EXTS))}
+    if not shutil.which(interp):
+        return {"ok": False, "error": "нет интерпретатора %s" % interp}
+    timeout = max(20, int(S.get("cmd_timeout") or 20))
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    try:
+        p = subprocess.Popen([interp, os.path.basename(full)],
+                             cwd=os.path.dirname(full) or SANDBOX,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, text=True, env=env)
+    except Exception as e:
+        return {"ok": False, "error": "не запустилось: %s" % e}
+    timed_out = False
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, _ = p.communicate()
+        timed_out = True
+    out = (out or "").strip() or "(пусто)"
+    if len(out) > S["output_chars"]:
+        out = out[:S["output_chars"]] + "\n[...обрезано]"
+    res = {"ok": p.returncode == 0 and not timed_out, "exit": p.returncode,
+           "output": out, "file": rel_path(full), "interp": interp}
+    if timed_out:
+        res["error"] = "таймаут %d с" % timeout
+    return res
+
+
 def cmd_allowed(cmd):
     try:
         argv = shlex.split(cmd)
@@ -1019,6 +1092,194 @@ def local_models():
     except OSError:
         pass
     return items
+
+
+# ---------- Hugging Face: поиск и скачивание моделей ----------
+
+HF_ROOT = "https://huggingface.co"
+HF_API = HF_ROOT + "/api"
+HF_CACHE = {}
+HF_CACHE_TTL = 600
+HF_DL = {}
+HF_DL_LOCK = threading.Lock()
+
+
+def hf_json(url, timeout=25):
+    req = urllib.request.Request(url, headers={"User-Agent": "miniagent/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def hf_gguf_files(repo, refresh=False):
+    """Список .gguf в репозитории: [{path,size}] из дерева ветки main."""
+    now = time.time()
+    hit = HF_CACHE.get(repo)
+    if hit and not refresh and now - hit[0] < HF_CACHE_TTL:
+        return hit[1]
+    url = "%s/models/%s/tree/main?recursive=true" % (HF_API, quote(repo, safe="/"))
+    try:
+        items = hf_json(url)
+    except Exception:
+        HF_CACHE[repo] = (now, [])
+        return []
+    files = []
+    if isinstance(items, list):
+        for it in items:
+            if not isinstance(it, dict) or it.get("type") != "file":
+                continue
+            path = it.get("path") or ""
+            if not path.lower().endswith(".gguf"):
+                continue
+            lfs = it.get("lfs") if isinstance(it.get("lfs"), dict) else {}
+            try:
+                size = int(lfs.get("size") or it.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            files.append({"path": path, "size": size})
+    files.sort(key=lambda x: (x["size"] or 0, x["path"]))
+    HF_CACHE[repo] = (now, files)
+    return files
+
+
+def _mb(n):
+    return round((n or 0) / 1048576.0, 1)
+
+
+# шарды (-00001-of-00007) и служебные файлы по одному не скачать/не запустить
+_HF_SHARD_RE = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.I)
+_HF_SKIP_RE = re.compile(r"mmproj|imatrix|(^|/)(mtp|patch)[-_]", re.I)
+
+
+def hf_usable(f):
+    """Одиночный .gguf, который можно скачать и сразу запустить."""
+    path = f.get("path") or ""
+    if not f.get("size"):
+        return False
+    if _HF_SHARD_RE.search(path) or _HF_SKIP_RE.search(path):
+        return False
+    return True
+
+
+def hf_search(q, min_mb=0, max_mb=0, limit=20, workers=6):
+    """Поиск GGUF-репозиториев на HuggingFace; размер фильтруется по файлам модели."""
+    q = (q or "").strip()
+    params = {"search": q or "gguf", "filter": "gguf", "sort": "downloads",
+              "direction": "-1", "limit": 30}
+    try:
+        items = hf_json(HF_API + "/models?" + urlencode(params))
+    except Exception as e:
+        return {"ok": False, "error": "HuggingFace не ответил: %s" % e}
+    repos = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        rid = it.get("id") or it.get("modelId")
+        if not rid:
+            continue
+        repos.append({"repo": rid, "downloads": it.get("downloads") or 0,
+                      "likes": it.get("likes") or 0,
+                      "updated": str(it.get("lastModified") or "")[:10]})
+    if not repos:
+        return {"ok": True, "items": [], "query": q, "checked": 0}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        trees = list(pool.map(lambda r: hf_gguf_files(r["repo"]), repos))
+    out = []
+    for repo, files in zip(repos, trees):
+        usable = [f for f in files if hf_usable(f)]
+        if not usable:
+            continue
+        pick = [f for f in usable
+                if (not min_mb or f["size"] >= min_mb * 1048576)
+                and (not max_mb or f["size"] <= max_mb * 1048576)]
+        if not pick:
+            continue
+        repo["files"] = [{"path": f["path"], "size": f["size"], "size_mb": _mb(f["size"])}
+                         for f in pick[:8]]
+        repo["total_files"] = len(usable)
+        out.append(repo)
+        if len(out) >= limit:
+            break
+    return {"ok": True, "items": out, "query": q, "checked": len(repos)}
+
+
+def hf_progress():
+    with HF_DL_LOCK:
+        items = []
+        for st in HF_DL.values():
+            pct = int(st["got"] * 100 / st["total"]) if st.get("total") else 0
+            items.append({"id": st["id"], "name": st["name"], "repo": st["repo"],
+                          "file": st["file"], "got": st["got"], "total": st["total"],
+                          "pct": pct, "status": st["status"], "error": st["error"]})
+    items.sort(key=lambda x: x["id"])
+    return items
+
+
+def hf_cancel(dl_id):
+    with HF_DL_LOCK:
+        st = HF_DL.get(dl_id)
+        if not st:
+            return {"ok": False, "error": "нет такой загрузки"}
+        st["cancel"] = True
+        return {"ok": True}
+
+
+def hf_download(repo, file):
+    """Скачать один .gguf в ~/models в фоне, прогресс — в HF_DL."""
+    repo = (repo or "").strip().strip("/")
+    file = (file or "").strip().lstrip("/")
+    parts = repo.split("/")
+    if (len(parts) != 2 or any(p in ("", ".", "..") for p in parts)
+            or not re.fullmatch(r"[\w.\-]+/[\w.\-]+", repo)):
+        return {"ok": False, "error": "плохой репозиторий"}
+    if not file.lower().endswith(".gguf") or ".." in file.split("/"):
+        return {"ok": False, "error": "нужен .gguf внутри репозитория"}
+    name = os.path.basename(file)
+    dest = os.path.join(MODELS_DIR, name)
+    if os.path.exists(dest):
+        return {"ok": False, "error": "файл уже есть: %s" % name}
+    try:
+        os.makedirs(MODELS_DIR, exist_ok=True)
+        free = shutil.disk_usage(MODELS_DIR).free
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    if free < 300 * 1048576:
+        return {"ok": False, "error": "мало места в %s: свободно %d МБ" % (MODELS_DIR, free // 1048576)}
+    dl_id = uuid.uuid4().hex[:8]
+    state = {"id": dl_id, "repo": repo, "file": file, "name": name, "dest": dest,
+             "got": 0, "total": 0, "status": "качаю", "error": "", "cancel": False}
+    with HF_DL_LOCK:
+        HF_DL[dl_id] = state
+
+    def worker():
+        tmp = dest + ".part"
+        url = "%s/%s/resolve/main/%s?download=true" % (HF_ROOT, repo, quote(file))
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "miniagent/1.0"})
+            with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+                state["total"] = int(r.headers.get("Content-Length") or 0)
+                while True:
+                    if state.get("cancel"):
+                        raise RuntimeError("отменено пользователем")
+                    chunk = r.read(262144)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    state["got"] += len(chunk)
+            if state["total"] and state["got"] < state["total"] * 0.99:
+                raise RuntimeError("оборвалось: %d из %d байт" % (state["got"], state["total"]))
+            os.replace(tmp, dest)
+            state["status"] = "готово"
+            HF_CACHE.pop(repo, None)
+        except Exception as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            state["status"] = "ошибка"
+            state["error"] = str(e)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"ok": True, "id": dl_id, "name": name, "dest": dest}
 
 
 def llama_port():
@@ -1609,6 +1870,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, f.read(), "text/html; charset=utf-8")
             except Exception as e:
                 return self._send(500, "files.html не найден: %s" % e, "text/plain; charset=utf-8")
+        if u.path == "/models":
+            try:
+                with open(MODELS_UI_PATH, "r", encoding="utf-8") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            except Exception as e:
+                return self._send(500, "models.html не найден: %s" % e, "text/plain; charset=utf-8")
         if u.path == "/api/config":
             return self._send(200, json.dumps(self._config_payload(), ensure_ascii=False))
         if u.path == "/api/history/reset":
@@ -1624,6 +1891,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"files": files_list()}, ensure_ascii=False))
         if u.path == "/api/models/local":
             return self._send(200, json.dumps({"items": local_models(), "current": S["model"]},
+                                              ensure_ascii=False))
+        if u.path == "/api/system/default":
+            return self._send(200, json.dumps({"chat": CHAT_SYSTEM,
+                                               "chat_actions": CHAT_SYSTEM_ACTIONS,
+                                               "short": CHAT_SYSTEM_SHORT,
+                                               "short_actions": CHAT_SYSTEM_ACTIONS_SHORT},
+                                              ensure_ascii=False))
+        if u.path == "/api/hf/search":
+            qs = parse_qs(u.query)
+            q = (qs.get("q") or [""])[0]
+            try:
+                min_mb = float((qs.get("min") or ["0"])[0] or 0)
+                max_mb = float((qs.get("max") or ["0"])[0] or 0)
+            except ValueError:
+                min_mb = max_mb = 0
+            res = hf_search(q, min_mb, max_mb)
+            return self._send(200 if res.get("ok") else 502,
+                              json.dumps(res, ensure_ascii=False))
+        if u.path == "/api/hf/progress":
+            return self._send(200, json.dumps({"items": hf_progress(),
+                                               "dir": MODELS_DIR,
+                                               "current": S["model"],
+                                               "local": local_models()},
                                               ensure_ascii=False))
         if u.path == "/api/tree":
             rel = (parse_qs(u.query).get("path") or [""])[0]
@@ -1738,6 +2028,38 @@ class Handler(BaseHTTPRequestHandler):
             out = t_new_file(rel)
             ok = not out.startswith("ОШИБКА")
             return self._send(200 if ok else 400, json.dumps({"ok": ok, "message": out}, ensure_ascii=False))
+        if u.path == "/api/file/save":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except Exception as e:
+                return self._send(400, json.dumps({"ok": False, "error": "bad json: %s" % e}))
+            res = save_text_file(str(body.get("path") or ""), body.get("text"))
+            return self._send(200 if res.get("ok") else 400, json.dumps(res, ensure_ascii=False))
+        if u.path == "/api/file/run":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except Exception as e:
+                return self._send(400, json.dumps({"ok": False, "error": "bad json: %s" % e}))
+            res = run_file(str(body.get("path") or ""))
+            return self._send(200 if res.get("ok") else 400, json.dumps(res, ensure_ascii=False))
+        if u.path == "/api/hf/download":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except Exception as e:
+                return self._send(400, json.dumps({"ok": False, "error": "bad json: %s" % e}))
+            res = hf_download(str(body.get("repo") or ""), str(body.get("file") or ""))
+            return self._send(200 if res.get("ok") else 400, json.dumps(res, ensure_ascii=False))
+        if u.path == "/api/hf/cancel":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except Exception as e:
+                return self._send(400, json.dumps({"ok": False, "error": "bad json: %s" % e}))
+            res = hf_cancel(str(body.get("id") or ""))
+            return self._send(200 if res.get("ok") else 400, json.dumps(res, ensure_ascii=False))
         if u.path == "/api/sessions/new":
             sid = sess_new()
             return self._send(200, json.dumps({"ok": True, "id": sid}))

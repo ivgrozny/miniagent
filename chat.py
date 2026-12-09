@@ -425,8 +425,12 @@ def main():
                 print(d.get("text") if d.get("ok") else C.red + str(d.get("error")) + C.off)
             elif low == "/config":
                 keys = ("model", "base_url", "auto_actions", "answer_tokens", "dialog_turns",
-                        "context_tokens", "window_tokens", "temperature", "cmd_timeout")
-                print(json.dumps({k: cfg.get(k) for k in keys}, ensure_ascii=False, indent=2))
+                        "context_tokens", "window_tokens", "temperature", "cmd_timeout",
+                        "system_prompt")
+                shown = {k: cfg.get(k) for k in keys}
+                sp = (shown.get("system_prompt") or "").strip()
+                shown["system_prompt"] = (sp[:70] + "…") if len(sp) > 70 else sp
+                print(json.dumps(shown, ensure_ascii=False, indent=2))
             elif low.startswith("/set"):
                 arg = line.split(maxsplit=1)[1] if len(line.split()) > 1 else ""
                 if "=" not in arg:

@@ -82,9 +82,11 @@
   .panel h2 { margin:0 0 14px; font-size:17px; }
   .field { margin-bottom:14px; }
   .field label { display:block; font-size:13px; color:var(--dim); margin-bottom:5px; }
-  .field input[type=text], .field input[type=number], .field select {
+  .field input[type=text], .field input[type=number], .field select, .field textarea {
       width:100%; background:#0f1218; color:var(--fg); border:1px solid var(--line);
       border-radius:9px; padding:10px; font:14px inherit; }
+  .field textarea { min-height:96px; resize:vertical; line-height:1.45;
+      font-family:inherit; }
   .field .hint { font-size:12px; color:var(--dim); margin-top:4px; }
   .row { display:flex; gap:10px; }
   .row .field { flex:1; }
@@ -103,6 +105,7 @@
   <button id="newchat" title="Новая сессия">＋</button>
   <button id="sessbtn" title="История сессий">🕘</button>
   <a id="fileslink" href="/files" title="Файлы и папки">📁</a>
+  <a id="modelslink" href="/models" title="Поиск и скачивание моделей">🤗</a>
   <button id="gear" title="Настройки">⚙</button>
 </header>
 
@@ -140,6 +143,23 @@
 
     <div class="actions" style="margin:0 0 14px">
       <button id="s_switch" class="ghost">Переключить модель</button>
+    </div>
+
+    <div class="field">
+      <label>Системный промпт (характер и правила ответов)</label>
+      <textarea id="s_sysprompt" rows="6" placeholder="пусто — встроенный промпт агента"></textarea>
+      <div class="hint">Действует на все ответы чата. Пусто — встроенный промпт.
+        Например: «Ты редактор Instagram. Отвечай по-русски, коротко, с хуками и эмодзи».
+        Длинный промпт съедает контекст — на 1B-моделях держи его коротким.</div>
+      <div class="actions" style="margin:8px 0 0">
+        <button id="s_sysdef" class="ghost">Встроенный промпт</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Модели</label>
+      <div class="hint">Поиск и скачивание GGUF с HuggingFace с фильтром по размеру —
+        <a href="/models" style="color:var(--acc)">страница моделей 🤗</a>.</div>
     </div>
 
     <div class="field">
@@ -587,7 +607,7 @@ const FIELDS = {
   s_ctx: 'context_tokens', s_steps: 'max_steps', s_temp: 'temperature', s_timeout: 'cmd_timeout',
   s_out: 'output_chars', s_answer: 'answer_tokens', s_window: 'window_tokens',
   s_debug: 'debug_log', s_confirm: 'confirm_all', s_auto: 'auto_actions',
-  s_think: 'disable_thinking', s_short: 'short_system',
+  s_think: 'disable_thinking', s_short: 'short_system', s_sysprompt: 'system_prompt',
 };
 
 async function openSettings(){
@@ -666,6 +686,14 @@ async function saveSettings(){
 document.getElementById('gear').onclick = openSettings;
 document.getElementById('s_close').onclick = () => overlay.classList.remove('on');
 document.getElementById('s_save').onclick = saveSettings;
+document.getElementById('s_sysdef').onclick = async () => {
+  try {
+    const d = await (await fetch('/api/system/default')).json();
+    const el = document.getElementById('s_sysprompt');
+    el.value = d.chat_actions || d.chat || '';
+    statusEl.textContent = 'подставлен встроенный промпт — нажми «Сохранить»';
+  } catch(e){ statusEl.textContent = 'не удалось получить встроенный промпт'; }
+};
 document.getElementById('s_switch').onclick = async () => {
   const sel = document.getElementById('s_local');
   const name = sel.value;
